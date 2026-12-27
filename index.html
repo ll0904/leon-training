@@ -111,6 +111,18 @@ nav.tabs button.active svg{color:var(--red)}
 .g-head .sp{flex:1}
 .icon-btn{width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--panel);
   display:flex;align-items:center;justify-content:center;font-size:17px;color:var(--cream)}
+
+/* Zurück-Button */
+.back-btn{display:inline-flex;align-items:center;gap:7px;min-height:48px;padding:12px 18px 12px 13px;
+  border:1px solid var(--line);background:var(--panel);border-radius:14px;
+  font-size:16px;font-weight:800;color:var(--cream)}
+.back-btn svg{width:20px;height:20px;color:var(--red);flex:0 0 auto}
+.back-btn:active{background:var(--panel2)}
+.back-btn:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.back-wrap{margin-top:14px}
+.back-wrap[hidden]{display:none}
+.g-head .back-btn{flex:0 0 auto;padding:10px 15px 10px 10px}
+.g-title{min-width:0}
 .progressbar{height:6px;background:var(--panel2);border-radius:99px;margin:4px 16px 0;max-width:608px}
 @media(min-width:672px){.progressbar{margin-left:auto;margin-right:auto}}
 .progressbar i{display:block;height:100%;background:var(--red);border-radius:99px;transition:width .35s}
@@ -224,6 +236,8 @@ footer.note{color:var(--faint);font-size:12.5px;text-align:center;margin:22px 0 
     <div class="next-chip" id="nextChip"></div>
   </div>
 </header>
+
+<div class="wrap back-wrap" id="backBar" hidden></div>
 
 <main class="wrap" id="main"></main>
 
@@ -462,6 +476,40 @@ function lastSummary(exId){
 
 /* ============ Tabs / Ansichten ============ */
 var view = nextDayKey(); /* "push"|"pull"|"legs"|"progress" */
+var viewStack = []; /* vorherige Ansichten für den Zurück-Button */
+var BACK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>';
+function navigateTo(v){
+  if(v === view){ window.scrollTo(0,0); return; }
+  viewStack.push(view);
+  if(viewStack.length > 20) viewStack.shift();
+  view = v; render(); window.scrollTo(0,0);
+}
+function goBackMain(){
+  /* Offenes Trainings-Detail im Fortschritt zuerst schließen */
+  if(view === "progress"){
+    var open = document.querySelectorAll(".hist-body.open");
+    if(open.length){
+      Array.prototype.forEach.call(open,function(el){ el.classList.remove("open"); });
+      return;
+    }
+  }
+  var target = viewStack.length ? viewStack.pop()
+    : (view === "progress" ? nextDayKey() : null);
+  if(!target) return;
+  view = target; render(); window.scrollTo(0,0);
+}
+function renderBackBar(){
+  var bar = $("#backBar");
+  var show = viewStack.length > 0 || view === "progress";
+  if(!show){ bar.innerHTML = ""; bar.hidden = true; return; }
+  var prev = viewStack.length ? viewStack[viewStack.length-1] : nextDayKey();
+  var targetLabel = prev === "progress" ? "Fortschritt" : DAYS[prev].label;
+  bar.hidden = false;
+  bar.innerHTML = '<button class="back-btn" id="mainBack" aria-label="Zurück zu ' +
+    esc(targetLabel) + '">' + BACK_SVG + 'Zurück</button>';
+  $("#mainBack").onclick = goBackMain;
+}
 var ICONS = {
   push:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 12h3M17 12h3M7 8v8M17 8v8M4 9v6M20 9v6M7 12h10"/></svg>',
   pull:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v10M7 9l5 5 5-5M5 20h14"/></svg>',
@@ -475,7 +523,7 @@ function renderTabs(){
       ICONS[t[0]]+"<span>"+t[1]+"</span></button>";
   }).join("");
   Array.prototype.forEach.call($("#tabs").querySelectorAll("button"),function(b){
-    b.onclick = function(){ view = b.dataset.view; render(); window.scrollTo(0,0); };
+    b.onclick = function(){ navigateTo(b.dataset.view); };
   });
   var nd = nextDayKey();
   $("#nextChip").textContent = "Als Nächstes: " + DAYS[nd].label;
@@ -822,7 +870,7 @@ function startSession(day){
         tips:e.tips, alts:e.alts, baseId:e.baseId, opt:e.opt, done:[]};
     });
     store.session = {day:day, startedAt:new Date().toISOString(), queue:queue, idx:0,
-      phase:"set", restEndsAt:0, restTotal:0, restKind:"", undo:[]};
+      phase:"set", restEndsAt:0, restTotal:0, restKind:"", undo:[], drafts:{}};
     saveStore();
   }
   $("#guided").classList.add("open");
@@ -830,6 +878,7 @@ function startSession(day){
   renderGuided();
 }
 function closeGuided(){
+  saveCurrentDraft();
   stopRestTimer();
   $("#guided").classList.remove("open");
   document.body.style.overflow = "";
@@ -840,7 +889,32 @@ function snapshot(){
   s.undo.push(JSON.stringify({queue:s.queue, idx:s.idx}));
   if(s.undo.length > 40) s.undo.shift();
 }
+/* Entwürfe: eingetippte, noch nicht abgeschlossene Werte pro Satz merken,
+   damit Zurückgehen/Minimieren nichts löscht */
+var guidedInitial = null;
+function draftKey(idx, setIdx, exId){ return idx + ":" + setIdx + ":" + exId; }
+function saveCurrentDraft(){
+  var s = store.session;
+  if(!s || s.phase !== "set") return;
+  var inW = $("#inW"), inR = $("#inR");
+  if(!inW || !inR) return;
+  var item = s.queue[s.idx];
+  if(!item) return;
+  var key = draftKey(s.idx, item.done.length, item.exId);
+  if(guidedInitial && guidedInitial.key === key &&
+     String(inW.value) === String(guidedInitial.w) &&
+     String(inR.value) === String(guidedInitial.r) &&
+     !(s.drafts && s.drafts[key])) return;
+  s.drafts = s.drafts || {};
+  s.drafts[key] = {w:inW.value, r:inR.value};
+  saveStore();
+}
 function prefillFor(item, setIdx){
+  var s = store.session;
+  if(s && s.drafts){
+    var d = s.drafts[draftKey(s.idx, setIdx, item.exId)];
+    if(d) return {w:d.w, r:d.r, fromLast:false, fromDraft:true};
+  }
   var ls = lastSets(item.exId);
   if(ls && ls.length){
     var s = ls[Math.min(setIdx, ls.length-1)];
@@ -860,7 +934,9 @@ function renderGuided(){
   if(!s){ closeGuided(); return; }
   stopRestTimer();
   var pct = Math.round(doneSetsAll(s) / Math.max(1,totalSetsAll(s)) * 100);
-  var head = '<div class="g-head"><div><div class="day">'+DAYS[s.day].label+'-Training</div>' +
+  var head = '<div class="g-head">' +
+    '<button class="back-btn" id="gBack" aria-label="Einen Schritt zurück">' + BACK_SVG + 'Zurück</button>' +
+    '<div class="g-title"><div class="day">'+DAYS[s.day].label+'-Training</div>' +
     '<div class="pos">Übung '+Math.min(s.idx+1, s.queue.length)+' von '+s.queue.length+
     ' · Satz '+doneSetsAll(s)+' von '+totalSetsAll(s)+' geschafft</div></div><div class="sp"></div>' +
     '<button class="icon-btn" id="gClose" aria-label="Training minimieren">✕</button></div>' +
@@ -878,7 +954,7 @@ function renderGuided(){
       '<div class="g-actions"><button class="ghost" id="gUndoDone">Letzten Satz korrigieren</button>' +
       '<button class="ghost" id="gDiscard">Verwerfen</button></div>' +
       '</div></div>';
-    $("#gClose").onclick = closeGuided;
+    bindGuidedHead();
     $("#gFinish").onclick = finishSession;
     $("#gUndoDone").onclick = undoLast;
     $("#gDiscard").onclick = discardSession;
@@ -908,7 +984,7 @@ function renderGuided(){
       '</div>' +
       '<div class="alt-list" id="gAlts"></div>' +
       '</div></div>';
-    $("#gClose").onclick = closeGuided;
+    bindGuidedHead();
     $("#restPlus").onclick = function(){
       s.restEndsAt += 30000; s.restTotal += 30; saveStore(); tickRest();
     };
@@ -949,7 +1025,9 @@ function renderGuided(){
         '<button class="step" data-step="r:1" aria-label="Wiederholungen erhöhen">+</button></div>' +
         '<div class="unit">Wiederholungen</div></div>' +
     '</div>' +
-    '<p class="prefill-note">'+(pf.fromLast
+    '<p class="prefill-note">'+(pf.fromDraft
+      ? "Deine Eingabe ist gespeichert – du kannst sie hier korrigieren."
+      : pf.fromLast
       ? "Dein letztes Gewicht ist schon eingetragen – nur ändern, wenn du steigerst."
       : (item.done.length ? "Werte vom vorherigen Satz übernommen." : "Erstes Mal bei dieser Übung – trag dein Startgewicht ein."))+'</p>' +
     '<button class="big-btn" id="gDoneSet">Satz abschließen</button>' +
@@ -966,7 +1044,11 @@ function renderGuided(){
     '</div>' +
   '</div>';
 
-  $("#gClose").onclick = closeGuided;
+  bindGuidedHead();
+  guidedInitial = {key:draftKey(s.idx, setIdx, item.exId), w:pf.w, r:pf.r};
+  ["inW","inR"].forEach(function(id){
+    $("#"+id).addEventListener("input", saveCurrentDraft);
+  });
   Array.prototype.forEach.call(document.querySelectorAll("[data-step]"),function(b){
     b.onclick = function(){
       var p = b.dataset.step.split(":");
@@ -974,6 +1056,7 @@ function renderGuided(){
       var cur = parseFloat(String(input.value).replace(",",".")) || 0;
       var next = Math.max(0, Math.round((cur + parseFloat(p[1]))*10)/10);
       input.value = p[0]==="r" ? Math.round(next) : next;
+      saveCurrentDraft();
     };
   });
   $("#gDoneSet").onclick = completeSet;
@@ -1019,6 +1102,7 @@ function swapGuided(newId){
   var altTip = null;
   item.alts.forEach(function(a){ if(a.id === newId) altTip = a.tip; });
   var tips = altTip ? [altTip] : meta.tips;
+  saveCurrentDraft();
   snapshot();
   if(item.done.length === 0){
     item.exId = newId; item.name = meta.name; item.tips = tips;
@@ -1043,6 +1127,7 @@ function completeSet(){
   if(isNaN(w) || w < 0) w = 0;
   if(isNaN(r) || r <= 0){ toast("Trag bitte deine Wiederholungen ein."); $("#inR").focus(); return; }
   snapshot();
+  if(s.drafts) delete s.drafts[draftKey(s.idx, item.done.length, item.exId)];
   item.done.push({w:Math.round(w*10)/10, r:r});
 
   var isLastSet = item.done.length >= item.setsTotal;
@@ -1086,11 +1171,39 @@ function endRest(auto){
   if(auto) beep();
   renderGuided();
 }
+function bindGuidedHead(){
+  $("#gClose").onclick = closeGuided;
+  $("#gBack").onclick = goBackGuided;
+}
+/* Zurück im Training: einen Schritt zurück (aus Pause/zum vorherigen Satz/
+   zur vorherigen Übung), am Anfang zurück zur Übersicht. Nichts wird gelöscht:
+   der Satz, zu dem es zurückgeht, steht mit seinen Werten wieder in den Feldern. */
+function goBackGuided(){
+  var s = store.session;
+  if(!s){ closeGuided(); return; }
+  if(s.undo && s.undo.length){ undoLast(); return; }
+  saveCurrentDraft();
+  closeGuided();
+}
 function undoLast(){
   var s = store.session;
   if(!s || !s.undo.length) return;
+  saveCurrentDraft();
+  var beforeDone = doneSetsAll(s);
+  var lastDone = null;
+  for(var i = s.queue.length - 1; i >= 0; i--){
+    if(s.queue[i].done.length){
+      lastDone = s.queue[i].done[s.queue[i].done.length - 1];
+      break;
+    }
+  }
   var prev = JSON.parse(s.undo.pop());
   s.queue = prev.queue; s.idx = prev.idx; s.phase = "set"; s.restEndsAt = 0;
+  if(lastDone && doneSetsAll(s) < beforeDone && s.queue[s.idx]){
+    s.drafts = s.drafts || {};
+    s.drafts[draftKey(s.idx, s.queue[s.idx].done.length, s.queue[s.idx].exId)] =
+      {w:lastDone.w, r:lastDone.r};
+  }
   saveStore();
   renderGuided();
 }
@@ -1111,11 +1224,13 @@ function finishSession(){
       store.last[e.exId] = merged;
     });
   }
+  var finishedDay = s.day;
   store.session = null;
   saveStore();
   stopRestTimer();
   $("#guided").classList.remove("open");
   document.body.style.overflow = "";
+  viewStack = [finishedDay];
   view = "progress";
   render();
   toast(entries.length ? "Training gespeichert. Stark, Leon." : "Training beendet.");
@@ -1136,6 +1251,7 @@ function discardSession(){
 /* ============ Start ============ */
 function render(){
   renderTabs();
+  renderBackBar();
   if(view === "progress") renderProgress();
   else renderDay(view);
 }
